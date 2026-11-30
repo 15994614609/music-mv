@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 
 NIGHT, DUSK, DAWN, DAY = "night", "dusk", "dawn", "day"
 
@@ -33,7 +33,7 @@ _SKY: list[tuple[str, str]] = [
 _PLACE: list[tuple[str, str]] = [
     ("地铁站", "station"), ("站台", "station"), ("车站", "station"), ("机场", "station"),
     ("火车站", "station"), ("月台", "station"),
-    ("大城市", "city"), ("城市", "city"), ("街上", "city"), ("街角", "city"),
+    ("人山人海", "city"), ("人海", "city"), ("大城市", "city"), ("城市", "city"), ("街上", "city"), ("街角", "city"),
     ("街头", "city"), ("街道", "city"), ("马路", "city"), ("高楼", "city"),
     ("霓虹", "city"), ("天台", "city"), ("楼顶", "city"), ("city", "city"),
     ("海边", "sea"), ("海岸", "sea"), ("沙滩", "sea"), ("大海", "sea"),
@@ -119,6 +119,9 @@ class SceneSpec:
     mood: str = ""
     text: str = ""
     variant: int = 0
+    # 歌词里是否"明说了"天空/地点：没说明的由分段调度来铺，避免全片一个景
+    explicit_sky: bool = False
+    explicit_place: bool = False
 
     @property
     def key(self) -> str:
@@ -141,7 +144,10 @@ def build_spec(text: str, variant: int = 0) -> SceneSpec:
     mood_hits = _match(clean, _MOOD)
     person_hits = _match(clean, _PERSON)
 
+    # 只有歌词里真写了"夜/海/街"这类名词才算明说；心情词不直接换景，
+    # 否则一句一换景会闪成幻灯片（"心疼"和"寂寞"不该各给一个画面）。
     sky = sky_hits[0] if sky_hits else ""
+    explicit_sky = bool(sky)
     if not sky:
         # 没写时段时按意象推断：有星/月 → 夜，有太阳 → 白天
         if "star" in objs or "moon" in objs:
@@ -152,6 +158,7 @@ def build_spec(text: str, variant: int = 0) -> SceneSpec:
             sky = DUSK
 
     place = place_hits[0] if place_hits else ""
+    explicit_place = bool(place)
     if not place:
         # 没写地点时按物件推断
         if "train" in objs or "car" in objs:
@@ -192,7 +199,59 @@ def build_spec(text: str, variant: int = 0) -> SceneSpec:
         mood=mood_hits[0] if mood_hits else "",
         text=text,
         variant=variant,
+        explicit_sky=explicit_sky,
+        explicit_place=explicit_place,
     )
+
+
+# ---------------------------------------------------------------- 分段调度
+# 一段"叙事弧"：整首歌按时间切成若干段，没写明场景的句子套用当前段的景，
+# 这样画面会跟着主歌/副歌推进，而不是 4 分钟盯着一片黄昏旷野。
+_STAGE_ARC: list[tuple[str, str]] = [
+    (DUSK, "field"),    # 前奏 + 主歌一开头：开阔黄昏
+    (DUSK, "road"),     # 主歌一推进：路
+    (NIGHT, "city"),    # 副歌一：城市夜色
+    (NIGHT, "city"),
+    (DAWN, "sea"),      # 主歌二：天亮了，海
+    (DAWN, "sea"),
+    (DAY, "field"),     # 副歌二：白昼旷野
+    (DAY, "field"),
+    (DUSK, "sea"),      # 桥段：黄昏的海
+    (NIGHT, "city"),    # 最后副歌：回到城市夜色
+    (NIGHT, "city"),
+    (DAWN, "field"),    # 尾奏：清晨
+]
+
+
+def dress_stages(specs: list[SceneSpec], mids: list[float], duration: float,
+                 stages: int | None = None) -> list[SceneSpec]:
+    """给"没写场景"的句子补上所在段落的天空/地点。
+
+    specs 与 mids（每句在时间轴上的中点，秒）一一对应，duration 为总时长。
+    明写了天空/地点的句子保持不变——歌词说了海就是海。
+    """
+    n = len(specs)
+    if n == 0:
+        return specs
+    total = len(_STAGE_ARC) if stages is None else max(1, stages)
+    out: list[SceneSpec] = []
+    for i, s in enumerate(specs):
+        frac = (mids[i] if i < len(mids) else 0.0) / max(duration, 1e-6)
+        idx = max(0, min(total - 1, int(frac * total)))
+        arc_sky, arc_place = _STAGE_ARC[idx % len(_STAGE_ARC)]
+        sky = s.sky if s.explicit_sky else arc_sky
+        place = s.place if s.explicit_place else arc_place
+        if not s.explicit_sky:
+            # 天空换了，靠"夜里才有月亮星星"这类物件也得跟着换
+            objs = tuple(o for o in s.objs if o not in ("moon", "star", "sun"))
+            if sky == NIGHT:
+                objs = ("moon",) + objs + ("star",)
+            elif sky in (DAWN, DAY):
+                objs = objs + ("sun",)
+        else:
+            objs = s.objs
+        out.append(replace(s, sky=sky, place=place, objs=objs))
+    return out
 
 
 def spec_seed(spec: SceneSpec) -> int:

@@ -133,6 +133,8 @@ class Scene:
         self.stars: list[tuple[int, int, int]] = []
         self.windows: list[tuple[int, int, bool]] = []
         self.waves: list[tuple[int, int, int]] = []
+        self.cel_x: int | None = None
+        self.cel_r = 0
         self.drops: list[tuple[float, float, float]] = []
         self.flakes: list[tuple[float, float, float]] = []
 
@@ -192,17 +194,30 @@ class Scene:
         r = max(3, int(H * 0.075))
         cx = int(W * self.rng.uniform(0.18, 0.78))
         cy = int(hor * (0.20 if kind == "moon" else 0.28))
+        self.cel_x, self.cel_r = cx, r
 
-        # 光晕：3 圈同心环，颜色取天空相近色，不透明但层次递减
-        for k, rr in enumerate((r * 2.1, r * 1.6, r * 1.3)):
-            col = self.P["glow"] if k == 0 else self.P["sky"][-1]
-            d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=col, width=2)
+        # 光晕：一圈圈向外淡出，用实心圆叠加深浅变化。
+        # 早先用 3 圈描边，放大后像靶心，改成渐进色阶才像"发光"。
+        bands = self.P["sky"]
+        idx = min(len(bands) - 1, int(cy / max(1, hor) * len(bands)))
+        skyc = bands[idx]
+        outer = int(round(r * 2.2))
+        for rr in range(outer, r, -1):
+            k = (rr - r) / max(1.0, outer - r)
+            col = blend(self.P["sun"], skyc, 0.55 + 0.42 * k)
+            d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=col)
 
         d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=self.P["sun"])
         if kind == "moon":
-            # 月牙：用天空色挖掉一块
-            d.ellipse([cx - r + r // 2, cy - r - r // 3,
-                       cx + r + r // 2, cy + r - r // 3], fill=self.P["sky"][2])
+            # 满月 + 几处淡淡的环形山。早先做月牙是"再挖一个圆"，
+            # 小尺寸下会挖成一个空心圈（像甜甜圈），满月反而最干净。
+            crater = blend(self.P["sun"], skyc, 0.28)
+            for _ in range(3):
+                rr2 = max(1, int(r * self.rng.uniform(0.12, 0.22)))
+                ox = int(self.rng.integers(-r + rr2, r - rr2))
+                oy = int(self.rng.integers(-r + rr2, r - rr2))
+                d.ellipse([cx + ox - rr2, cy + oy - rr2,
+                           cx + ox + rr2, cy + oy + rr2], fill=crater)
 
     def _skyline(self, d: ImageDraw.ImageDraw) -> None:
         place, W, hor = self.spec.place, self.W, self.hor
@@ -296,17 +311,37 @@ class Scene:
                 d.rectangle([0, y0, W - 1, y1], fill=c)
             # 地平线：一道亮线，海天分界清楚
             d.rectangle([0, hor - 1, W - 1, hor], fill=self.P["extra"][0])
-            # 横向波纹：越近越疏，形成透视
+            # 横向波纹：越近越疏，形成透视。
+            # 早先所有波纹都用 water[0]（和天空色几乎一样），海看着像一块布；
+            # 现在亮波用 extra 混出来，近处再压暗，水面才有起伏。
             y = hor + 2
-            gap = 2
+            gap = 3
             while y < H:
+                k = (y - hor) / max(1, H - hor)
                 x0 = int(self.rng.integers(-10, W))
-                ln = int(self.rng.integers(W // 8, W // 2))
-                d.line([(max(0, x0), y), (min(W - 1, x0 + ln), y)],
-                       fill=self.P["extra"][0] if self.rng.random() < 0.5
-                       else water[0])
+                ln = int(self.rng.integers(W // 9, W // 2))
+                r = self.rng.random()
+                if r < 0.30:
+                    col = blend(self.P["extra"][1], water[0], 0.40 + 0.40 * k)
+                elif r < 0.66:
+                    col = blend(water[0], self.P["extra"][0], 0.30)
+                else:
+                    col = blend(water[0], water[min(2, len(water) - 1)], 0.5)
+                d.line([(max(0, x0), y), (min(W - 1, x0 + ln), y)], fill=col)
                 y += max(2, gap)
-                gap = int(gap * 1.16) + 1
+                gap = int(gap * 1.13) + 1
+            # 倒影：月亮/太阳在水面拉出一条抖动光带，海才不像一块布
+            if self.cel_x is not None and hor > 0:
+                cx = self.cel_x
+                for y in range(hor + 1, H, 2):
+                    k = (y - hor) / max(1, H - hor)
+                    if self.rng.random() < 0.18:
+                        continue          # 断几格，免得倒影变成一把梯子
+                    seg = int(2 + 11 * (k ** 1.4) * self.rng.uniform(0.5, 1.3))
+                    off = int(self.rng.integers(-8, 9) * k)
+                    col = blend(self.P["sun"], water[min(1, len(water) - 1)],
+                                0.30 + 0.55 * k)
+                    d.rectangle([cx + off - seg, y, cx + off + seg, y], fill=col)
             # 波光点：按帧闪烁（存起来）
             for _ in range(int(W / 6)):
                 yy = int(self.rng.integers(hor + 2, H - 1))
@@ -606,7 +641,9 @@ class Scene:
             v = min(1.0, max(0.06, v * (0.32 + 0.62 * energy)))
             h = max(1, int(bh * v))
             x = i * bw
-            d.rectangle([x, H - 1 - h, x + bw - 2, H - 1], fill=P["accent"])
+            body = blend(P["accent"], P["near"], 0.55)
+            d.rectangle([x, H - 1 - h, x + bw - 2, H - 1], fill=body)
             if h > 3:
-                d.rectangle([x, H - 1 - h, x + bw - 2, H - 1 - h], fill=P["light"])
+                d.rectangle([x, H - 1 - h, x + bw - 2, H - 1 - h],
+                            fill=blend(P["light"], P["mid"], 0.35))
         d.line([(0, H - 1), (W - 1, H - 1)], fill=P["mid"])

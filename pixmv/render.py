@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .pixelart import Scene
-from .scenes import SceneSpec, build_spec, fallback_specs, spec_seed
+from .scenes import SceneSpec, build_spec, dress_stages, fallback_specs, spec_seed
 
 FONT_CANDIDATES = [
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
@@ -74,6 +74,11 @@ def build_timeline(lines, duration: float, beat) -> list[Slot]:
             start = 0.0          # 前奏直接用它开场，不切成两段相同场景
         slots.append(Slot(start, end, spec))
         prev_end = end
+
+    # 没写明场景的句子，按所在段落补天空/地点（不然整首歌一个景）
+    mids = [(s.start + s.end) / 2 for s in slots]
+    for slot, spec in zip(slots, dress_stages([s.spec for s in slots], mids, duration)):
+        slot.spec = spec
 
     # 行间空隙归上一行，末句延到结尾
     for i in range(len(slots) - 1):
@@ -239,11 +244,12 @@ def render(slots: list[Slot], audio: Path, out: Path, size: tuple[int, int],
                 if dt < 0.35:
                     energy = float(strengths[k]) * math.exp(-dt / 0.12)
 
-            cur = scenes[slot.spec.key].render(t, energy)
+            # 底部频谱条在字幕下面挤成一排色块，成片里关掉更干净
+            cur = scenes[slot.spec.key].render(t, energy, bars=False)
 
             # 进入本场景的前 trans 秒：和上一个场景做块状溶解
             if si > 0 and (t - slot.start) < trans:
-                prev = scenes[slots[si - 1].spec.key].render(t, energy)
+                prev = scenes[slots[si - 1].spec.key].render(t, energy, bars=False)
                 cur = block_dissolve(prev, cur, (t - slot.start) / trans,
                                      block, seed=spec_seed(slot.spec) & 0xFFFF)
 
