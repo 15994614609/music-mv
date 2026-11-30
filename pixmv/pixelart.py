@@ -48,6 +48,7 @@ PALETTES: dict[str, dict] = {
         light="#f6d47c", accent="#5fe0cf",
         text="#ffffff", outline="#050510",
         extra=["#8f9bd4", "#c9d2f5"],
+        skin="#c9a692", hair="#171021", sand="#35304a",
     ),
     DUSK: _p(
         sky=["#211741", "#33214c", "#4c2a55", "#70355a", "#9e4453", "#d0644a"],
@@ -57,6 +58,7 @@ PALETTES: dict[str, dict] = {
         light="#ffd07a", accent="#ff7d9c",
         text="#fffaf2", outline="#0a0610",
         extra=["#b46a7c", "#e39a6e"],
+        skin="#f0c49b", hair="#241522", sand="#5b3f4b",
     ),
     DAWN: _p(
         sky=["#2b2452", "#43356b", "#634780", "#8d5d87", "#bd7d8a", "#e8a894"],
@@ -66,6 +68,7 @@ PALETTES: dict[str, dict] = {
         light="#fff0b8", accent="#9fe8d8",
         text="#ffffff", outline="#0b0812",
         extra=["#c98f9a", "#f0c0a8"],
+        skin="#f7d3b4", hair="#2a1c2a", sand="#8f6f66",
     ),
     DAY: _p(
         sky=["#2b78c8", "#3f8dd6", "#57a3e2", "#74b9ec", "#95cdf3", "#bcdef9"],
@@ -75,6 +78,7 @@ PALETTES: dict[str, dict] = {
         light="#fff8c8", accent="#ff8a5c",
         text="#ffffff", outline="#0a2233",
         extra=["#a8d4f0", "#e8f6ff"],
+        skin="#f5c9a0", hair="#2b1c1a", sand="#c9ad86",
     ),
 }
 
@@ -87,6 +91,7 @@ PALETTES["gameboy"] = _p(
     light="#8bac0f", accent="#9bbc0f",
     text="#d8f0a0", outline="#050f06",
     extra=["#4a7a20", "#6b9a28"],
+    skin="#8bac0f", hair="#0b2410", sand="#2f4a20",
 )
 
 PALETTES["mono"] = _p(
@@ -97,6 +102,7 @@ PALETTES["mono"] = _p(
     light="#dddddd", accent="#ffffff",
     text="#ffffff", outline="#000000",
     extra=["#6a6a6a", "#8a8a8a"],
+    skin="#cfcfcf", hair="#101010", sand="#3a3a3a",
 )
 
 PALETTES["neon"] = _p(
@@ -107,6 +113,7 @@ PALETTES["neon"] = _p(
     light="#00f0ff", accent="#ff2e9a",
     text="#ffffff", outline="#100024",
     extra=["#a35bff", "#ff9ae0"],
+    skin="#ffd4e6", hair="#2a0f4a", sand="#3a1c5c",
 )
 
 PALETTE_NAMES = tuple(PALETTES.keys())
@@ -342,6 +349,21 @@ class Scene:
                     col = blend(self.P["sun"], water[min(1, len(water) - 1)],
                                 0.30 + 0.55 * k)
                     d.rectangle([cx + off - seg, y, cx + off + seg, y], fill=col)
+            # 近岸沙滩：没有它，人物会像站在水面上
+            beach = blend(self.P["sand"], self.P["near"], 0.22)
+            top = H - max(8, int(H * 0.18))
+            pts = [(0, H), (0, top)]
+            bx = 0
+            while bx < W:
+                bx += int(self.rng.integers(4, 11))
+                pts.append((min(bx, W - 1), top + int(self.rng.integers(-2, 3))))
+            pts += [(W - 1, top), (W - 1, H)]
+            d.polygon(pts, fill=beach)
+            d.line([(0, top), (W - 1, top)],
+                   fill=blend(self.P["extra"][1], beach, 0.35))   # 浪线
+            d.line([(0, top + 2), (W - 1, top + 2)],
+                   fill=blend(beach, self.P["extra"][0], 0.30))   # 湿沙
+
             # 波光点：按帧闪烁（存起来）
             for _ in range(int(W / 6)):
                 yy = int(self.rng.integers(hor + 2, H - 1))
@@ -532,9 +554,9 @@ class Scene:
                 w = 1 + p * 2.2
                 d.rectangle([cx - w / 2, y, cx + w / 2, y + 1 + p * 2], fill=P["light"])
 
-        # 人物剪影
-        if spec.person:
-            self._person(d, t, energy)
+        # 人物（有脸的角色，不是纯剪影）
+        if spec.cast:
+            self._cast(d, t, energy)
 
         # 天气粒子
         if "rain" in spec.weather:
@@ -554,36 +576,179 @@ class Scene:
 
         return img
 
-    def _person(self, d: ImageDraw.ImageDraw, t: float, energy: float) -> None:
+    # ------------------------------------------------------------ 人物
+    def _cast(self, d: ImageDraw.ImageDraw, t: float, energy: float) -> None:
+        """按歌词人数摆位：单人靠一侧（不压字幕），双人并肩。"""
         W, H, hor = self.W, self.H, self.hor
-        col = self.P["near"] if self.spec.place != "room" else self.P["mid"]
-        ps = max(1, H // 45)
-        bw, bh = 4 * ps, 6 * ps
-        x = int(W * 0.5) - bw // 2
-        foot = hor + int((H - hor) * 0.48)
-        walk = int(t * 4) % 2
-        bob = -ps if walk else 0
+        n = max(1, self.spec.cast)
+        if self.spec.place == "sea":
+            ground = int(H * 0.93)          # 站在近岸沙滩
+            th = H * 0.40
+        else:
+            ground = int(hor + (H - hor) * 0.56)
+            th = H * 0.40
+        if n >= 2:
+            spots = [(W * 0.33, th), (W * 0.67, th * 0.94)]
+        else:
+            xr = 0.28 if self.spec.variant % 2 == 0 else 0.72
+            spots = [(W * xr, th)]
+        # 唱到"人山人海"就把远处人群画出来，否则一个人站在城市里很空
+        if any(w in self.spec.text for w in ("人山人海", "人海", "人群")):
+            self._crowd(d, ground)
+        for i, (cx, h) in enumerate(spots[:n]):
+            self._figure(d, int(cx), ground, int(h), t, i)
 
-        # 脚下影子，让人物"站得住"
-        d.ellipse([x - ps, foot - 1, x + bw + ps, foot + 1], fill=self.P["mid"])
+    def _crowd(self, d: ImageDraw.ImageDraw, ground: int) -> None:
+        """远处的人：3 像素宽的小剪影，站成几簇，用来做"人多"的底。
 
-        head_y = foot - bh - 4 * ps + bob
-        body_y = head_y + 3 * ps
-        parts = [
-            (x + ps, head_y, x + bw - ps, head_y + 3 * ps),           # 头
-            (x, body_y, x + bw, body_y + bh),                         # 身
-            (x, foot - 2 * ps, x + 2 * ps, foot),                     # 左腿
-            (x + bw - 2 * ps, foot - 2 * ps - (ps if walk else 0),
-             x + bw, foot - (ps if walk else 0)),                     # 右腿
-            (x - ps, body_y + ps, x, body_y + 3 * ps + (ps if walk else 0)),
-            (x + bw, body_y + ps, x + bw + ps, body_y + 3 * ps),
-        ]
-        # 先铺一圈逆光轮廓，再压本体——否则黑剪影贴在黑路面上会"消失"
-        rim = self.P["extra"][0]
-        for a, b, c, e in parts:
-            d.rectangle([a - 1, b - 1, c + 1, e + 1], fill=rim)
-        for a, b, c, e in parts:
-            d.rectangle([a, b, c, e], fill=col)
+        早先按随机高度撒点，看着像地上的碎片；人必须站在同一条街上。
+        """
+        W, H, hor = self.W, self.H, self.hor
+        col = blend(self.P["near"], self.P["mid"], 0.30)
+        rng = np.random.default_rng(self.seed ^ 0x51C0)
+        street = hor + int((H - hor) * 0.26)
+        for _ in range(4):
+            cx0 = int(rng.integers(int(W * 0.06), int(W * 0.90)))
+            for _ in range(int(rng.integers(2, 4))):
+                x = cx0 + int(rng.integers(-9, 10))
+                if not 2 <= x < W - 4:
+                    continue
+                h = int(rng.integers(12, 18))
+                y = street + int(rng.integers(0, 3))
+                d.rectangle([x, y - h, x + 3, y], fill=col)              # 身
+                d.rectangle([x + 1, y - h - 3, x + 3, y - h - 1], fill=col)  # 头
+                d.point((x + 2, y - h + 1), fill=blend(col, self.P["sky"][2], 0.35))
+
+    def _figure(self, d: ImageDraw.ImageDraw, cx: int, foot: int,
+                th: int, t: float, idx: int) -> None:
+        """一个有头有脸的像素人：头发/眼睛/鼻子/嘴/衣服/手脚分开画。
+
+        比例按 1:6.5 头身配：头宽 ≈ 身高/5.5，眼睛 2x2，
+        这样在 320x180 的画布上放大 4 倍仍看得出是在"看镜头"。
+        """
+        P = self.P
+        skin, hair = P["skin"], P["hair"]
+        outline = blend(P["near"], P["sky"][0], 0.35)
+        garment = blend(P["near"], P["accent"], 0.42)
+        pants = blend(P["near"], garment, 0.55)
+        light = P["light"]
+
+        # 走动 / 呼吸：腿交替 + 整体 1px 起伏，静止时也有"活着"的感觉
+        text = self.spec.text
+        walking = any(w in text for w in ("走", "路", "远方", "未来", "等待", "遇见", "倒退"))
+        step = int(t * 2.0) % 2 if walking else 0
+        bob = int(round(math.sin(t * 1.6 + idx)))
+
+        hw = max(9, int(round(th * 0.18))) | 1       # 头宽
+        hh = int(round(hw * 1.08))                    # 头高
+        torso_h = int(round(th * 0.33))
+        leg_h = int(round(th * 0.24))
+        shoe_h = max(1, int(round(th * 0.04)))
+        shoulder_w = int(round(hw * 1.55)) | 1
+        waist_w = max(5, int(round(shoulder_w * 0.86))) | 1
+
+        foot_y = foot + bob
+        shoe_top = foot_y - shoe_h
+        hip = shoe_top - leg_h
+        shoulder = hip - torso_h
+        head_bot = shoulder - max(1, int(round(th * 0.015)))
+        head_top = head_bot - hh
+
+        # 脚下：海边给一圈湿沙反光（他站在沙滩上），其余是影子
+        if self.spec.place == "sea":
+            rip = blend(P["near"], P["extra"][1], 0.20)
+            d.ellipse([cx - shoulder_w * 0.75, foot - 1,
+                       cx + shoulder_w * 0.75, foot + 2], fill=rip)
+            d.ellipse([cx - shoulder_w * 0.40, foot - 1,
+                       cx + shoulder_w * 0.40, foot + 1], fill=blend(rip, P["light"], 0.25))
+        else:
+            d.ellipse([cx - shoulder_w * 0.55, foot - 1,
+                       cx + shoulder_w * 0.55, foot + 2],
+                      fill=blend(P["near"], P["mid"], 0.5))
+
+        left = cx - shoulder_w // 2
+        right = cx + shoulder_w // 2
+
+        # 腿 + 鞋
+        leg_w = max(3, int(round(shoulder_w * 0.26)))
+        gap = max(1, int(round(shoulder_w * 0.08)))
+        for x0, ext in ((cx - gap // 2 - leg_w, step), (cx + gap // 2 + 1, 1 - step)):
+            d.rectangle([x0 - 1, hip, x0 + leg_w, shoe_top + ext], fill=outline)
+            d.rectangle([x0, hip, x0 + leg_w - 1, shoe_top + ext], fill=pants)
+            d.rectangle([x0 - 1, shoe_top + ext, x0 + leg_w, foot_y + ext], fill=blend(outline, P["mid"], 0.35))
+
+        # 手臂：比躯干深一档 + 1px 缝，甩胳膊时才不会糊成一整块
+        arm_w = max(2, int(round(shoulder_w * 0.17)))
+        for side, ax in ((-1, left - arm_w), (1, right)):
+            d.rectangle([ax - 1, shoulder, ax + arm_w, hip + 2], fill=outline)
+            d.rectangle([ax, shoulder + 1, ax + arm_w - 1, hip + 1], fill=blend(garment, outline, 0.35))
+            d.rectangle([ax, hip + 1, ax + arm_w - 1, hip + 2], fill=skin)
+
+        # 躯干：肩宽腰窄的梯形
+        d.polygon([(left - 1, shoulder - 1), (right + 1, shoulder - 1),
+                   (cx + waist_w // 2 + 1, hip + 1), (cx - waist_w // 2 - 1, hip + 1)],
+                  fill=outline)
+        d.polygon([(left, shoulder), (right, shoulder),
+                   (cx + waist_w // 2, hip), (cx - waist_w // 2, hip)], fill=garment)
+        # V 领：露出一点脖子，头和身子才分得开
+        d.polygon([(cx - hw // 4, shoulder), (cx + hw // 4, shoulder),
+                   (cx, shoulder + max(2, torso_h // 5))], fill=blend(skin, hair, 0.30))
+
+        # 脖子
+        d.rectangle([cx - 2, head_bot - 1, cx + 2, shoulder], fill=blend(skin, hair, 0.22))
+
+        # 头：描边用"肤色压暗"而不是纯黑，否则头会像戴了个头盔
+        d.rounded_rectangle([cx - hw // 2 - 1, head_top - 1,
+                             cx + hw // 2 + 1, head_bot + 1],
+                            radius=max(2, hw // 3), fill=blend(skin, hair, 0.55))
+        d.rounded_rectangle([cx - hw // 2, head_top, cx + hw // 2, head_bot],
+                            radius=max(2, hw // 3), fill=skin)
+
+        # 头发：顶盖 + 鬓角；双人时右边那位留长发，一眼能分出两个人
+        long_hair = self.spec.person_kind in ("her", "girl") or (self.spec.cast >= 2 and idx == 1)
+        cap = head_top + max(2, int(round(hh * 0.28)))
+        d.rectangle([cx - hw // 2 - 1, head_top - 1, cx + hw // 2 + 1, cap], fill=hair)
+        d.rectangle([cx - hw // 2 - 1, head_top - 1, cx - hw // 2, head_top + int(hh * 0.62)], fill=hair)
+        d.rectangle([cx + hw // 2, head_top - 1, cx + hw // 2 + 1, head_top + int(hh * 0.62)], fill=hair)
+        if long_hair:
+            d.rectangle([cx - hw // 2 - 2, head_top, cx - hw // 2 - 1, shoulder - 2], fill=hair)
+            d.rectangle([cx + hw // 2 + 1, head_top, cx + hw // 2 + 2, shoulder - 2], fill=hair)
+        # 刘海留一道侧分缝，露出额头
+        d.rectangle([cx + hw // 6, head_top + max(1, hh // 6), cx + hw // 4, cap], fill=skin)
+        # 发顶天光
+        d.line([(cx - hw // 4, head_top), (cx + hw // 4, head_top)],
+               fill=blend(hair, light, 0.35))
+
+        # 五官
+        eye_y = head_top + int(hh * 0.50)
+        ex = max(2, int(hw * 0.27))
+        eye_col = blend(hair, skin, 0.08)
+        face = self.spec.face
+        for sx in (-ex, ex):
+            if face == "smile":
+                d.rectangle([cx + sx - 1, eye_y, cx + sx, eye_y], fill=eye_col)   # 弯眼
+                d.point((cx + sx - 2 if sx < 0 else cx + sx + 1, eye_y - 1), fill=eye_col)
+            else:
+                d.rectangle([cx + sx - 1, eye_y, cx + sx, eye_y + 1], fill=eye_col)
+                d.point((cx + sx - 1, eye_y - 2), fill=blend(hair, skin, 0.45))   # 眉
+        if self.spec.mood == "tear" and face == "sad":
+            d.point((cx + ex - 1, eye_y + 2), fill=P["extra"][0])
+
+        # 鼻子：一个像素，有它脸才立起来
+        d.point((cx, eye_y + max(2, hh // 5)), fill=blend(skin, hair, 0.22))
+
+        mouth_y = head_top + hh - max(3, hh // 4)
+        mw = max(3, hw // 3)
+        mouth = blend(skin, hair, 0.72)
+        d.rectangle([cx - mw // 2, mouth_y, cx - mw // 2 + mw - 1, mouth_y], fill=mouth)
+        if face == "smile":
+            d.point((cx - mw // 2 - 1, mouth_y - 1), fill=mouth)
+            d.point((cx - mw // 2 + mw, mouth_y - 1), fill=mouth)
+            d.point((cx - hw // 3, mouth_y - 2), fill=blend(P["accent"], skin, 0.55))  # 一点血色
+            d.point((cx + hw // 3, mouth_y - 2), fill=blend(P["accent"], skin, 0.55))
+        elif face == "sad":
+            d.point((cx - mw // 2 - 1, mouth_y + 1), fill=mouth)
+            d.point((cx - mw // 2 + mw, mouth_y + 1), fill=mouth)
 
     def _rain(self, d: ImageDraw.ImageDraw, t: float) -> None:
         W, H, P = self.W, self.H, self.P

@@ -116,6 +116,8 @@ class SceneSpec:
     weather: tuple[str, ...] = ()
     person: bool = False
     person_kind: str = ""
+    cast: int = 0          # 画面里有几个人：0 空镜 / 1 单人 / 2 双人
+    face: str = "calm"     # 表情：calm / smile / sad
     mood: str = ""
     text: str = ""
     variant: int = 0
@@ -129,6 +131,7 @@ class SceneSpec:
         return "|".join([
             self.sky, self.place, ",".join(self.objs),
             ",".join(self.weather), str(self.person), self.person_kind,
+            str(self.cast), self.face,
             self.mood, str(self.variant),
         ])
 
@@ -143,6 +146,23 @@ def build_spec(text: str, variant: int = 0) -> SceneSpec:
     weather = _match(clean, _WEATHER)
     mood_hits = _match(clean, _MOOD)
     person_hits = _match(clean, _PERSON)
+
+    # 人数与表情：歌词里有"我们"就两个人（对唱/并肩），只有"我/你"就一个人。
+    # 表情跟着词走——唱"笑"不该哭，"寂寞"也不该笑。
+    cast = 0
+    if person_hits:
+        cast = 2 if "we" in person_hits else 1
+    elif len(clean.strip()) >= 5:
+        # 情歌里大半句子是"对着某个人唱"，没写人称也给一个人，画面才不空；
+        # 只有"特别的人"这种 4 字标题句留空镜当封面。
+        cast = 1
+    if not cast and any(w in clean for w in ("一个人", "独自", "自己", "影子")):
+        cast = 1
+    face = "calm"
+    if any(w in clean for w in ("笑", "幸福", "快乐", "甜蜜", "温暖")):
+        face = "smile"
+    elif any(w in clean for w in ("泪", "哭", "寂寞", "孤单", "孤独", "心疼", "难舍", "失败")):
+        face = "sad"
 
     # 只有歌词里真写了"夜/海/街"这类名词才算明说；心情词不直接换景，
     # 否则一句一换景会闪成幻灯片（"心疼"和"寂寞"不该各给一个画面）。
@@ -196,6 +216,8 @@ def build_spec(text: str, variant: int = 0) -> SceneSpec:
         weather=tuple(dict.fromkeys(weather))[:2],
         person=bool(person_hits),
         person_kind=person_hits[0] if person_hits else "",
+        cast=cast,
+        face=face,
         mood=mood_hits[0] if mood_hits else "",
         text=text,
         variant=variant,
